@@ -907,11 +907,11 @@ mod the_checks_catch {
 
     #[test]
     fn the_usage_action_after_another_step() {
-        let first = "    steps:\n      - uses: nickderobertis/onevcs/actions/github-usage@";
+        let step = format!("      - uses: {USAGE_ACTION}@");
         let texts = workflows_with(
             "release-plz.yml",
-            first,
-            &first.replace("steps:\n", "steps:\n      - run: gh pr list\n"),
+            &step,
+            &format!("      - run: gh pr list\n{step}"),
         );
         assert_only_problem(
             &usage_action_problems(&texts, UNRECORDED_JOBS),
