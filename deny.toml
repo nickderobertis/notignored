@@ -27,7 +27,10 @@ allow = [
     "Unlicense",
 ]
 confidence-threshold = 0.9
-exceptions = []
+# Zlib is permissive, OSI-approved, and compatible with this MIT binary. foldhash
+# reaches the tree only through serde_json's `preserve_order`, which tree-sitter's
+# build dependency enables as well, so dropping our own use would not remove it.
+exceptions = [{ allow = ["Zlib"], crate = "foldhash" }]
 
 [bans]
 multiple-versions = "allow"
