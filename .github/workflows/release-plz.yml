@@ -70,6 +70,10 @@ jobs:
       group: release-plz
       cancel-in-progress: false
     steps:
+      # Recording is not tested here: an honest test needs a runner, its artifact
+      # service and this PAT, and would spend the quota being measured on every run.
+      # onevcs's actions/github-usage/test/action.test.mjs proves the recording;
+      # tests/ci_contract.rs holds this step to the jobs that need it, placed first.
       - uses: nickderobertis/onevcs/actions/github-usage@v0.76.1
 
       - uses: actions/checkout@v4
