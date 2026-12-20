@@ -19,9 +19,14 @@
 //! required context needs, and the rule table in `scripts/ci-required.sh`
 //! records exactly the `if:` each covered job carries, so the verdict's copy of
 //! the workflow's conditions cannot drift from them.
+//!
+//! Last, it holds every workflow to where the `github-usage` action belongs: the
+//! jobs that spend a personal token's GitHub quota through a tool it records.
 
 #[path = "support/workflow_yaml.rs"]
 mod workflow_yaml;
+
+use std::collections::BTreeMap;
 
 use workflow_yaml::{parse, read, repo_root, run_steps, Node};
 
@@ -549,6 +554,184 @@ fn a_pull_request_runs_when_it_opens_moves_or_leaves_draft() {
     assert_none(&pull_request_type_problems(&parse(&read(CI))));
 }
 
+const WORKFLOWS: &str = ".github/workflows";
+
+const USAGE_ACTION: &str = "nickderobertis/onevcs/actions/github-usage";
+
+/// The secrets that are not GitHub credentials. Any other secret but the job's own
+/// `GITHUB_TOKEN` counts as a personal token, so a new one is covered by default.
+const NON_GITHUB_SECRETS: &[&str] = &[
+    "CARGO_REGISTRY_TOKEN",
+    "CLAUDE_CODE_OAUTH_TOKEN",
+    "NPM_TOKEN",
+    "OPENAI_API_KEY",
+    "PYPI_TOKEN",
+];
+
+/// A job handed a personal token that calls GitHub through none of gh, onevcs and
+/// onetaskgraph, so the usage action would record nothing of it.
+struct UnrecordedJob {
+    workflow: &'static str,
+    job: &'static str,
+    /// The GitHub caller it runs instead, or that it makes no GitHub request.
+    caller: &'static str,
+}
+
+const UNRECORDED_JOBS: &[UnrecordedJob] = &[UnrecordedJob {
+    workflow: "release-plz.yml",
+    job: "guard",
+    caller: "no GitHub request: it only tests whether the secret is set",
+}];
+
+fn workflow_texts() -> BTreeMap<String, String> {
+    std::fs::read_dir(repo_root().join(WORKFLOWS))
+        .unwrap_or_else(|error| panic!("cannot list {WORKFLOWS}: {error}"))
+        .map(|entry| {
+            let name = entry
+                .unwrap_or_else(|error| panic!("cannot list {WORKFLOWS}: {error}"))
+                .file_name();
+            name.into_string()
+                .unwrap_or_else(|name| panic!("{WORKFLOWS} holds a non-UTF-8 name: {name:?}"))
+        })
+        .filter(|name| name.ends_with(".yml") || name.ends_with(".yaml"))
+        .map(|name| {
+            let text = read(&format!("{WORKFLOWS}/{name}"));
+            (name, text)
+        })
+        .collect()
+}
+
+/// The secrets one scalar's `${{ }}` expressions read. A use of the context that
+/// names no secret after a dot (`secrets['X']`, `toJSON(secrets)`) is returned as
+/// `secrets` itself, which no list here excuses.
+fn secrets_in_scalar(value: &str) -> Vec<String> {
+    let is_name = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
+    let mut found = Vec::new();
+    for expression in value.split("${{").skip(1) {
+        let expression = expression.split("}}").next().unwrap_or_default();
+        for (at, word) in expression.match_indices("secrets") {
+            let rest = &expression[at + word.len()..];
+            if expression[..at].ends_with(|c| is_name(c) || c == '.') || rest.starts_with(is_name) {
+                continue;
+            }
+            let name: String = rest
+                .strip_prefix('.')
+                .unwrap_or_default()
+                .chars()
+                .take_while(|c| is_name(*c))
+                .collect();
+            found.push(if name.is_empty() {
+                word.to_string()
+            } else {
+                name.to_uppercase()
+            });
+        }
+    }
+    found
+}
+
+fn personal_tokens(node: &Node) -> Vec<String> {
+    match node {
+        Node::Scalar(value) => secrets_in_scalar(value)
+            .into_iter()
+            .filter(|name| name != "GITHUB_TOKEN" && !NON_GITHUB_SECRETS.contains(&name.as_str()))
+            .collect(),
+        Node::List(items) => items.iter().flat_map(personal_tokens).collect(),
+        Node::Map(entries) => entries
+            .iter()
+            .flat_map(|(key, value)| match value {
+                // A reusable workflow called with every secret the caller has.
+                Node::Scalar(word) if key == "secrets" && word == "inherit" => {
+                    vec!["secrets".to_string()]
+                }
+                _ => personal_tokens(value),
+            })
+            .collect(),
+    }
+}
+
+fn is_usage_action(step: &Node) -> bool {
+    step.find("uses").is_some_and(|uses| {
+        uses.scalar()
+            .split_once('@')
+            .is_some_and(|(action, _)| action == USAGE_ACTION)
+    })
+}
+
+/// Every job whose use of the usage action disagrees with the token it is handed,
+/// and every entry of `unrecorded` that no longer describes a job.
+fn usage_action_problems(
+    texts: &BTreeMap<String, String>,
+    unrecorded: &[UnrecordedJob],
+) -> Vec<String> {
+    let mut problems = Vec::new();
+    let mut handed_jobs = Vec::new();
+    for (file, text) in texts {
+        let workflow = parse(text);
+        let shared = workflow
+            .find("env")
+            .map(personal_tokens)
+            .unwrap_or_default();
+        let jobs = workflow.get("jobs");
+        for name in jobs.keys() {
+            let job = jobs.get(name);
+            let mut tokens = shared.clone();
+            tokens.extend(personal_tokens(job));
+            tokens.sort();
+            tokens.dedup();
+            // A job that calls a reusable workflow has no steps of its own.
+            let steps = job.find("steps").map(Node::list).unwrap_or_default();
+            let runs_action = steps.iter().any(is_usage_action);
+            let entry = unrecorded
+                .iter()
+                .find(|entry| entry.workflow == file && entry.job == name);
+            if tokens.is_empty() {
+                if runs_action {
+                    problems.push(format!(
+                        "{file}'s `{name}` job runs {USAGE_ACTION} but is handed no \
+                         personal token — remove the step"
+                    ));
+                }
+                continue;
+            }
+            handed_jobs.push((file.clone(), name.to_string()));
+            match entry {
+                Some(entry) if runs_action => problems.push(format!(
+                    "{file}'s `{name}` job runs {USAGE_ACTION}, but UNRECORDED_JOBS says \
+                     the action records nothing of it ({}) — remove the step or the entry",
+                    entry.caller
+                )),
+                None if !steps.first().is_some_and(is_usage_action) => problems.push(format!(
+                    "{file}'s `{name}` job is handed {} but its first step is not \
+                     {USAGE_ACTION}, so what it spends of that account's GitHub quota goes \
+                     unrecorded — make the action its first step; or, if it calls GitHub \
+                     through none of gh, onevcs and onetaskgraph, add it to UNRECORDED_JOBS; \
+                     or, if that is no GitHub credential, name it in NON_GITHUB_SECRETS",
+                    tokens.join(", ")
+                )),
+                _ => {}
+            }
+        }
+    }
+    for UnrecordedJob { workflow, job, .. } in unrecorded {
+        if !handed_jobs
+            .iter()
+            .any(|(file, name)| file == workflow && name == job)
+        {
+            problems.push(format!(
+                "UNRECORDED_JOBS names {workflow}'s `{job}` job, which does not exist or is \
+                 handed no personal token — remove the entry"
+            ));
+        }
+    }
+    problems
+}
+
+#[test]
+fn the_usage_action_opens_exactly_the_jobs_it_can_record() {
+    assert_none(&usage_action_problems(&workflow_texts(), UNRECORDED_JOBS));
+}
+
 /// The checks above, shown catching what they exist for on edited copies of the
 /// real files — a check that passes the real tree could also be one that
 /// cannot fail.
@@ -669,6 +852,107 @@ mod the_checks_catch {
             assert!(
                 problems.contains(named),
                 "missing `{named}` in:\n{problems}"
+            );
+        }
+    }
+
+    fn workflows_with(file: &str, from: &str, to: &str) -> BTreeMap<String, String> {
+        let mut texts = workflow_texts();
+        let text = texts
+            .get_mut(file)
+            .unwrap_or_else(|| panic!("no workflow {file}"));
+        assert!(text.contains(from), "{file} no longer contains `{from}`");
+        *text = text.replacen(from, to, 1);
+        texts
+    }
+
+    fn assert_only_problem(problems: &[String], named: &str) {
+        assert_eq!(problems.len(), 1, "expected `{named}` alone: {problems:?}");
+        assert!(problems[0].contains(named), "{problems:?}");
+    }
+
+    #[test]
+    fn an_added_job_handed_a_personal_token() {
+        let step = "    steps:\n      - run: gh pr list\n";
+        for handed in [
+            format!("    env:\n      GH_TOKEN: ${{{{ secrets.GH_TOKEN }}}}\n{step}"),
+            format!("{step}        env:\n          GH_TOKEN: ${{{{ secrets.GH_TOKEN }}}}\n"),
+            format!("{step}        env:\n          GH_TOKEN: ${{{{ secrets['GH_TOKEN'] }}}}\n"),
+            "    uses: ./.github/workflows/called.yml\n    secrets: inherit\n".to_string(),
+        ] {
+            let texts = workflows_with(
+                "ci.yml",
+                "\njobs:\n",
+                &format!("\njobs:\n  audit:\n{handed}"),
+            );
+            assert_only_problem(
+                &usage_action_problems(&texts, UNRECORDED_JOBS),
+                "ci.yml's `audit` job is handed",
+            );
+        }
+    }
+
+    #[test]
+    fn a_personal_token_handed_to_a_whole_workflow() {
+        let texts = workflows_with(
+            "notignored.yml",
+            "\njobs:\n",
+            "\nenv:\n  GH_TOKEN: ${{ secrets.GH_TOKEN }}\n\njobs:\n",
+        );
+        assert_only_problem(
+            &usage_action_problems(&texts, UNRECORDED_JOBS),
+            "notignored.yml's `suppressions` job is handed GH_TOKEN",
+        );
+    }
+
+    #[test]
+    fn the_usage_action_after_another_step() {
+        let step = format!("      - uses: {USAGE_ACTION}@");
+        let texts = workflows_with(
+            "release-plz.yml",
+            &step,
+            &format!("      - run: gh pr list\n{step}"),
+        );
+        assert_only_problem(
+            &usage_action_problems(&texts, UNRECORDED_JOBS),
+            "release-plz.yml's `release-plz` job is handed RELEASE_PLZ_TOKEN",
+        );
+    }
+
+    #[test]
+    fn the_usage_action_where_it_records_nothing() {
+        let action = format!("    steps:\n      - uses: {USAGE_ACTION}@v0\n");
+        for (file, job, named) in [
+            ("release.yml", "test", "`test` job runs"),
+            ("release-plz.yml", "guard", "`guard` job runs"),
+        ] {
+            let text = read(&format!("{WORKFLOWS}/{file}"));
+            let (before, body) = text
+                .split_once(&format!("\n  {job}:\n"))
+                .unwrap_or_else(|| panic!("{file} has no `{job}` job"));
+            let edited = format!(
+                "{before}\n  {job}:\n{}",
+                body.replacen("    steps:\n", &action, 1)
+            );
+            let mut texts = workflow_texts();
+            texts.insert(file.to_string(), edited);
+            assert_only_problem(&usage_action_problems(&texts, UNRECORDED_JOBS), named);
+        }
+    }
+
+    #[test]
+    fn an_unrecorded_entry_that_describes_no_job() {
+        for (file, job) in [("release-plz.yml", "retired"), ("ci.yml", "gate")] {
+            let stale = UnrecordedJob {
+                workflow: file,
+                job,
+                caller: "no GitHub request",
+            };
+            let problems = usage_action_problems(&workflow_texts(), &[stale]);
+            let named = format!("UNRECORDED_JOBS names {file}'s `{job}` job");
+            assert!(
+                problems.iter().any(|problem| problem.contains(&named)),
+                "{problems:?}"
             );
         }
     }
