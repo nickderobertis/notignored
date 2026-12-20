@@ -583,7 +583,6 @@ const UNRECORDED_JOBS: &[UnrecordedJob] = &[UnrecordedJob {
     caller: "no GitHub request: it only tests whether the secret is set",
 }];
 
-/// Every workflow file's text, by file name.
 fn workflow_texts() -> BTreeMap<String, String> {
     std::fs::read_dir(repo_root().join(WORKFLOWS))
         .unwrap_or_else(|error| panic!("cannot list {WORKFLOWS}: {error}"))
@@ -631,7 +630,6 @@ fn secrets_in_scalar(value: &str) -> Vec<String> {
     found
 }
 
-/// Every personal-token secret read anywhere under `node`.
 fn personal_tokens(node: &Node) -> Vec<String> {
     match node {
         Node::Scalar(value) => secrets_in_scalar(value)
