@@ -22,8 +22,10 @@ const PERMISSIONS = {
 const PR_CONDITION = "always() && github.event_name == 'pull_request'";
 // biome-ignore lint/suspicious/noTemplateCurlyInString: a GitHub Actions expression, matched literally in workflow text; it is not a JavaScript template.
 const PUSHED_COMMIT = "${{ github.sha }}";
-// What a repository walk never descends into: build and install trees, and the
-// directory names the action itself never reads a production budget from.
+// What a repository walk never descends into: build, install and cache trees,
+// which hold no source. Every other budgets.yaml must be listed, fixtures'
+// included — stricter than any collector's discovery, so its exclusions need
+// no copy here.
 const SKIPPED = new Set([
   ".git",
   ".dev",
@@ -32,11 +34,6 @@ const SKIPPED = new Set([
   "node_modules",
   "target",
   "dist",
-  "fixture",
-  "fixtures",
-  "__fixtures__",
-  "testdata",
-  "conformance",
 ]);
 const BUDGET_TARGETS = new Set(["budgets", "budgets-host", "budgets-release"]);
 
