@@ -144,7 +144,41 @@ function loadWorkflow(root, file) {
     });
   }
   concurrency(workflow.concurrency, `${file} concurrency`);
+  workflow[TRIGGERS] = triggers(workflow.on, `${file} on`);
   return workflow;
+}
+
+// A workflow's `on:` as one mapping of event to its settings: GitHub takes an
+// event name, a list of them, or a mapping whose values are empty or settings
+// (a list, for `schedule`). Each filter it holds is a list of strings.
+const TRIGGERS = Symbol("triggers");
+const FILTERS = [
+  "branches",
+  "branches-ignore",
+  "tags",
+  "tags-ignore",
+  "paths",
+  "paths-ignore",
+  "types",
+  "workflows",
+];
+function triggers(value, where) {
+  if (typeof value === "string") return { [word(value, where)]: {} };
+  if (Array.isArray(value))
+    return Object.fromEntries(words(value, where).map((event) => [event, {}]));
+  const events = {};
+  for (const [event, settings] of Object.entries(present(value, where))) {
+    const at = `${where}.${event}`;
+    if (event === "schedule") {
+      sequence(settings, at, present);
+      events[event] = {};
+      continue;
+    }
+    events[event] = mapping(settings, at);
+    for (const filter of FILTERS)
+      words(events[event][filter], `${at}.${filter}`);
+  }
+  return events;
 }
 
 // GitHub reads an `if:` as an expression string, or a bare boolean.
@@ -539,11 +573,8 @@ function wiringProblems(root) {
       problems.push(
         `${where} must run on every pull request whatever its predecessors did: if: ${PR_CONDITION}`,
       );
-    if (
-      !ci.on?.pull_request ||
-      ci.on.pull_request.paths ||
-      ci.on.pull_request["paths-ignore"]
-    )
+    const pullRequest = ci[TRIGGERS].pull_request;
+    if (!pullRequest || pullRequest.paths || pullRequest["paths-ignore"])
       problems.push(
         `${CI} must run on every pull_request, with no path filter`,
       );
@@ -557,12 +588,9 @@ function wiringProblems(root) {
     );
   else {
     const where = `${HISTORY_WORKFLOW}'s ${COLLECTOR} job`;
-    const on = mapping(history.on, `${HISTORY_WORKFLOW} on`);
+    const on = history[TRIGGERS];
     const events = Object.keys(on);
-    const branches = words(
-      mapping(on.push, `${HISTORY_WORKFLOW} on.push`).branches,
-      `${HISTORY_WORKFLOW} on.push.branches`,
-    );
+    const branches = on.push?.branches ?? [];
     if (events.join() !== "push" || branches.join() !== "main")
       problems.push(`${HISTORY_WORKFLOW} must run on push to main alone`);
     for (const [level, concurrency] of [

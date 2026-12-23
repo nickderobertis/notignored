@@ -748,6 +748,15 @@ test("a planted break in the budget-results wiring is named", () => {
       /pool-maintenance\/project\.json target budgets-release cache must be a boolean/,
     ],
     [
+      {
+        [ci]: replace(
+          "  pull_request:\n    types: [opened, synchronize, reopened, ready_for_review]\n",
+          "  pull_request: true\n",
+        ),
+      },
+      /ci\.yml on\.pull_request must be a mapping/,
+    ],
+    [
       { [historyWorkflow]: (text) => `${text}\n  broken: [\n` },
       /fix that file's shape/,
     ],
