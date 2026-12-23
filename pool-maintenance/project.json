@@ -18,9 +18,10 @@
       "dependsOn": ["format-check", "lint", "test"]
     },
     "budgets-release": {
-      "command": "onebudgetspec check budgets.yaml --label host",
+      "command": "onebudgetspec check budgets.yaml --label host --save-results ../budget-reports/pool-maintenance.json",
       "options": { "cwd": "pool-maintenance" },
-      "cache": false
+      "cache": false,
+      "outputs": ["{workspaceRoot}/budget-reports/pool-maintenance.json"]
     }
   }
 }

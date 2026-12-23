@@ -35,8 +35,9 @@
       ]
     },
     "budgets": {
-      "command": "node .github/check-budgets.mjs",
+      "command": "node .github/check-budgets.mjs --save-results budget-reports/github-workflows.json",
       "cache": false,
+      "outputs": ["{workspaceRoot}/budget-reports/github-workflows.json"],
       "dependsOn": [
         "test"
       ]

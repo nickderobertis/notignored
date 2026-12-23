@@ -273,7 +273,7 @@ screenshots-bless: screenshots
 # Every project's budgets at the gate's tier, then the root `budgets.yaml`.
 budgets tier="affected":
     @{{ if tier == "all" { "bash scripts/nx.sh run-many" } else if tier == "affected" { "bash scripts/nx-affected.sh" } else { error("unknown tier '" + tier + "' — use 'affected' (the default) or 'all'") } }} -t budgets budgets-host
-    @[ ! -f budgets.yaml ] || node_modules/.bin/onebudgetspec check budgets.yaml
+    @[ ! -f budgets.yaml ] || node_modules/.bin/onebudgetspec check budgets.yaml --save-results budget-reports/root.json
 
 # Host budgets too expensive for any per-change run — the pool maintenance pass
 # builds the crate twice — so no `check` reaches them; CI runs this after the

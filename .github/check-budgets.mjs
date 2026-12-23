@@ -1,10 +1,17 @@
 // The SDK owns invoking the locked analyzer and comparing the registrations.
+// `--save-results FILE` keeps the whole report whatever the verdict, for CI to
+// upload (.github/budget-results.json lists where).
+import { parseArgs } from "node:util";
 import { check } from "@onebudgetspec/sdk";
 
 try {
+  const { values } = parseArgs({
+    options: { "save-results": { type: "string" } },
+  });
   const result = await check({
     paths: [".github/budgets.yaml"],
     cwd: process.cwd(),
+    saveResults: values["save-results"],
   });
   for (const budget of result.results)
     console.log(
