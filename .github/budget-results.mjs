@@ -84,7 +84,7 @@ function loadList(root) {
   const budgets = mapping(list.budgets, `${LIST} budgets`);
   for (const [file, entries] of Object.entries(budgets))
     for (const [id, entry] of Object.entries(
-      mapping(entries, `${LIST} ${file}`),
+      present(entries, `${LIST} ${file}`),
     )) {
       const where = `${LIST} ${file} ${id}`;
       present(entry, where);

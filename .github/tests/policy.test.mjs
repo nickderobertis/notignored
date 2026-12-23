@@ -749,6 +749,16 @@ test("a planted break in the budget-results wiring is named", () => {
     ],
     [
       {
+        [LIST]: (text) => {
+          const list = JSON.parse(text);
+          list.budgets["pool-maintenance/budgets.yaml"] = null;
+          return JSON.stringify(list);
+        },
+      },
+      /budget-results\.json pool-maintenance\/budgets\.yaml must be a mapping/,
+    ],
+    [
+      {
         [historyWorkflow]: replace(
           "    branches: [main]",
           "    branches: main",
