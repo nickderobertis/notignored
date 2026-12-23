@@ -51,6 +51,11 @@ function mapping(value, where) {
   if (!isRecord(value)) throw new ShapeError(`${where} must be a mapping`);
   return value;
 }
+// A mapping that must be present, as each entry of a mapping or list is.
+function present(value, where) {
+  if (!isRecord(value)) throw new ShapeError(`${where} must be a mapping`);
+  return value;
+}
 function sequence(value, where, each = () => {}) {
   if (value === undefined || value === null) return [];
   if (!Array.isArray(value)) throw new ShapeError(`${where} must be a list`);
@@ -71,7 +76,7 @@ function loadList(root) {
   const measurements = mapping(list.measurements, `${LIST} measurements`);
   for (const [key, entry] of Object.entries(measurements)) {
     const where = `${LIST} measurement ${key}`;
-    mapping(entry, where);
+    present(entry, where);
     word(entry.report, `${where} report`);
     word(entry.job, `${where} job`);
     words(entry.steps, `${where} steps`);
@@ -82,7 +87,7 @@ function loadList(root) {
       mapping(entries, `${LIST} ${file}`),
     )) {
       const where = `${LIST} ${file} ${id}`;
-      mapping(entry, where);
+      present(entry, where);
       optionalWord(entry.measurement, `${where} measurement`);
       optionalWord(entry.notMeasured, `${where} notMeasured`);
     }
@@ -92,14 +97,14 @@ function loadList(root) {
 function loadBudgets(root, file) {
   const document = mapping(parse(read(root, file)), file);
   return sequence(document.budgets, `${file} budgets`, (budget, where) => {
-    mapping(budget, where);
+    present(budget, where);
     word(budget.id, `${where} id`);
     words(budget.labels, `${where} labels`);
   });
 }
 
 function loadTarget(target, where) {
-  mapping(target, where);
+  present(target, where);
   if (target.command !== undefined && typeof target.command !== "string")
     throw new ShapeError(`${where} command must be a string`);
   const options = mapping(target.options, `${where} options`);
@@ -118,13 +123,13 @@ function loadWorkflow(root, file) {
     mapping(workflow.jobs, `${file} jobs`),
   )) {
     const where = `${file} job ${name}`;
-    mapping(job, where);
+    present(job, where);
     if (typeof job.needs !== "string") words(job.needs, `${where} needs`);
     mapping(job.permissions, `${where} permissions`);
     if (typeof job.concurrency !== "string")
       mapping(job.concurrency, `${where} concurrency`);
     sequence(job.steps, `${where} steps`, (step, at) => {
-      mapping(step, at);
+      present(step, at);
       mapping(step.with, `${at} with`);
     });
   }
@@ -520,8 +525,12 @@ function wiringProblems(root) {
     );
   else {
     const where = `${HISTORY_WORKFLOW}'s ${COLLECTOR} job`;
-    const events = Object.keys(history.on ?? {});
-    const branches = history.on?.push?.branches ?? [];
+    const on = mapping(history.on, `${HISTORY_WORKFLOW} on`);
+    const events = Object.keys(on);
+    const branches = words(
+      mapping(on.push, `${HISTORY_WORKFLOW} on.push`).branches,
+      `${HISTORY_WORKFLOW} on.push.branches`,
+    );
     if (events.join() !== "push" || branches.join() !== "main")
       problems.push(`${HISTORY_WORKFLOW} must run on push to main alone`);
     for (const [level, concurrency] of [

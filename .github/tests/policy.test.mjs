@@ -748,6 +748,25 @@ test("a planted break in the budget-results wiring is named", () => {
       /pool-maintenance\/project\.json target budgets-release cache must be a boolean/,
     ],
     [
+      {
+        [historyWorkflow]: replace(
+          "    branches: [main]",
+          "    branches: main",
+        ),
+      },
+      /budget-history\.yml on\.push\.branches must be a list/,
+    ],
+    [
+      {
+        [LIST]: (text) => {
+          const list = JSON.parse(text);
+          list.measurements["github-workflows:budgets"] = null;
+          return JSON.stringify(list);
+        },
+      },
+      /measurement github-workflows:budgets must be a mapping/,
+    ],
+    [
       { [ci]: replace("    needs: gate\n", "    needs: { job: gate }\n") },
       /ci\.yml job budget-results needs must be a list/,
     ],
