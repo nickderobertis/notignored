@@ -14,3 +14,10 @@ runner; the explicit manual diagnostic defaults off.
 
 Update the locked reusable fixture and its provenance when changing its
 production call, including dynamic architecture resolution from screencomp.toml.
+
+Every command that measures a budget saves its report under `budget-reports/`,
+and its job uploads it with `if: always()` as `budget-check-results-<job>` for
+the collect-only `budget-results` job (pull requests in `ci.yml`, pushes to main
+in `budget-history.yml`, one concurrency group per commit). `budget-results.json`
+lists each budget's report and job, or why CI does not measure it; a new budget
+or budgets file goes there in the same change.

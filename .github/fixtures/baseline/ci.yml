@@ -80,6 +80,13 @@ jobs:
       - name: Release-prep host budgets
         if: steps.tier.outputs.tier == 'full'
         run: just budgets-release
+      - name: Upload the saved budget reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: budget-check-results-gate
+          path: budget-reports/
+          if-no-files-found: ignore
       - name: Committed generated files are up to date
         run: git diff --exit-code -- Cargo.lock package-lock.json
           python/notignored-sdk/uv.lock

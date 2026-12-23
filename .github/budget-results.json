@@ -1,0 +1,37 @@
+{
+  "//": "Every budget this repository's budgets files hold, and how CI saves its figure for the collect-only `budget-results` job: the Nx target whose command measures it, the report that command saves, the job that uploads the report as budget-check-results-<job>, and the job steps that reach the target. A budget CI does not measure carries `notMeasured`, its reason, in place of `measurement`. .github/tests/policy.test.mjs holds this list to the budgets files, Nx targets, justfile and workflows.",
+  "measurements": {
+    "github-workflows:budgets": {
+      "report": "budget-reports/github-workflows.json",
+      "job": "gate",
+      "steps": [
+        "just check-affected",
+        "just check"
+      ],
+      "when": "every pull request and push to main whose diff reaches github-workflows, and the release pull request"
+    },
+    "pool-maintenance:budgets-release": {
+      "report": "budget-reports/pool-maintenance.json",
+      "job": "gate",
+      "steps": [
+        "just budgets-release"
+      ],
+      "when": "the release pull request only: it builds the crate twice"
+    }
+  },
+  "budgets": {
+    ".github/budgets.yaml": {
+      "notignored-macos-jobs-per-run": {
+        "measurement": "github-workflows:budgets"
+      },
+      "notignored-macos-runs-per-change": {
+        "measurement": "github-workflows:budgets"
+      }
+    },
+    "pool-maintenance/budgets.yaml": {
+      "notignored-pool-maintenance-seconds": {
+        "measurement": "pool-maintenance:budgets-release"
+      }
+    }
+  }
+}
