@@ -748,6 +748,38 @@ test("a planted break in the budget-results wiring is named", () => {
       /pool-maintenance\/project\.json target budgets-release cache must be a boolean/,
     ],
     [
+      { [historyWorkflow]: (text) => `${text}\n  broken: [\n` },
+      /fix that file's shape/,
+    ],
+    [
+      {
+        [LIST]: (text) => {
+          const list = JSON.parse(text);
+          list.measurements["pool-maintenance:budgets-release"].steps = [];
+          return JSON.stringify(list);
+        },
+      },
+      /pool-maintenance:budgets-release steps must name at least one job step/,
+    ],
+    [
+      {
+        [historyWorkflow]: replace(
+          `group: budget-report-${pushedCommit}`,
+          "group: [budget-report]",
+        ),
+      },
+      /budget-history\.yml job budget-results concurrency group must be a non-empty string/,
+    ],
+    [
+      {
+        [historyWorkflow]: replace(
+          "      - uses: nickderobertis/onebudgetspec-github-action@v0.5.0",
+          "      - uses: [nickderobertis/onebudgetspec-github-action@v0.5.0]",
+        ),
+      },
+      /budget-history\.yml job budget-results steps\[1\] uses must be a non-empty string/,
+    ],
+    [
       {
         [LIST]: (text) => {
           const list = JSON.parse(text);
@@ -855,7 +887,7 @@ test("a planted break in the budget-results wiring is named", () => {
       {
         [ci]: replace(
           "        run: just budgets-release\n",
-          "        run: true\n",
+          "        run: echo skipped\n",
         ),
       },
       /no step running `just budgets-release`/,

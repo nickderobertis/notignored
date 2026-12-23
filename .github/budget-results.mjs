@@ -5,7 +5,7 @@
 // returned as one sentence naming the fix; an empty list is a pass.
 import { readdirSync, readFileSync } from "node:fs";
 import { join, normalize, posix, sep } from "node:path";
-import { parse } from "yaml";
+import { parse, YAMLParseError } from "yaml";
 
 export const LIST = ".github/budget-results.json";
 export const COLLECTOR = "budget-results";
@@ -79,7 +79,10 @@ function loadList(root) {
     present(entry, where);
     word(entry.report, `${where} report`);
     word(entry.job, `${where} job`);
-    words(entry.steps, `${where} steps`);
+    if (!words(entry.steps, `${where} steps`).length)
+      throw new ShapeError(
+        `${where} steps must name at least one job step reaching it`,
+      );
   }
   const budgets = mapping(list.budgets, `${LIST} budgets`);
   for (const [file, entries] of Object.entries(budgets))
@@ -125,17 +128,45 @@ function loadWorkflow(root, file) {
     const where = `${file} job ${name}`;
     present(job, where);
     if (typeof job.needs !== "string") words(job.needs, `${where} needs`);
-    mapping(job.permissions, `${where} permissions`);
-    if (typeof job.concurrency !== "string")
-      mapping(job.concurrency, `${where} concurrency`);
+    condition(job.if, `${where} if`);
+    for (const [key, value] of Object.entries(
+      mapping(job.permissions, `${where} permissions`),
+    ))
+      word(value, `${where} permissions.${key}`);
+    concurrency(job.concurrency, `${where} concurrency`);
     sequence(job.steps, `${where} steps`, (step, at) => {
       present(step, at);
-      mapping(step.with, `${at} with`);
+      for (const key of ["uses", "run", "name"])
+        optionalWord(step[key], `${at} ${key}`);
+      condition(step.if, `${at} if`);
+      for (const [key, value] of Object.entries(
+        mapping(step.with, `${at} with`),
+      ))
+        if (!["string", "boolean", "number"].includes(typeof value))
+          throw new ShapeError(`${at} with.${key} must be a scalar`);
     });
   }
-  if (typeof workflow.concurrency !== "string")
-    mapping(workflow.concurrency, `${file} concurrency`);
+  concurrency(workflow.concurrency, `${file} concurrency`);
   return workflow;
+}
+
+// GitHub reads an `if:` as an expression string, or a bare boolean.
+function condition(value, where) {
+  if (value !== undefined && !["string", "boolean"].includes(typeof value))
+    throw new ShapeError(`${where} must be a string or a boolean`);
+}
+
+// A concurrency is a group name, or a mapping of a string group and a boolean
+// or expression cancel-in-progress.
+function concurrency(value, where) {
+  if (value === undefined || typeof value === "string") return;
+  const settings = present(value, where);
+  optionalWord(settings.group, `${where} group`);
+  const cancel = settings["cancel-in-progress"];
+  if (cancel !== undefined && !["string", "boolean"].includes(typeof cancel))
+    throw new ShapeError(
+      `${where} cancel-in-progress must be a boolean or an expression`,
+    );
 }
 
 // The budgets files a measuring command reads, resolved against the
@@ -271,7 +302,11 @@ export function budgetResultsProblems(root = ".") {
   try {
     return wiringProblems(root);
   } catch (error) {
-    if (error instanceof ShapeError || error instanceof SyntaxError)
+    if (
+      error instanceof ShapeError ||
+      error instanceof SyntaxError ||
+      error instanceof YAMLParseError
+    )
       return [`${error.message} — fix that file's shape`];
     throw error;
   }
