@@ -383,6 +383,13 @@ jobs:
   # Collect-only: it runs no budget command and fails on no budget, so it is not
   # a required check and `required` does not wait for it. A push to main is
   # collected by budget-history.yml instead, where no later push cancels it.
+  # Proof: what the action does with an uploaded report (a failed check's, one a
+  # build cache restored, one that never came) is proved by
+  # onebudgetspec-github-action's own journeys at the pinned release; driving it
+  # here would need GitHub's artifact and comment services, which no local test
+  # can own. This repository proves its side: .github/tests/policy.test.mjs holds
+  # the wiring (saves, uploads, collectors), and graph.test.mjs runs
+  # check-budgets.mjs saving a within and an over report.
   budget-results:
     needs: gate
     if: always() && github.event_name == 'pull_request'

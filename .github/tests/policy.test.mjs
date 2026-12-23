@@ -700,6 +700,59 @@ test("a planted break in the budget-results wiring is named", () => {
     ],
     [
       {
+        [LIST]: replace(
+          '"notignored-macos-jobs-per-run": {\n        "measurement": "github-workflows:budgets"',
+          '"notignored-macos-jobs-per-run": {\n        "measurement": "pool-maintenance:budgets-release"',
+        ),
+      },
+      /says pool-maintenance:budgets-release measures \.github\/budgets\.yaml's notignored-macos-jobs-per-run, but its command does not select it/,
+    ],
+    [
+      {
+        "pool-maintenance/budgets.yaml": replace(
+          "labels: [host]",
+          "labels: [elsewhere]",
+        ),
+      },
+      /pool-maintenance:budgets-release measures .* but its command does not select it/,
+    ],
+    [
+      {
+        [LIST]: (text) => {
+          const list = JSON.parse(text);
+          list.budgets[".github/budgets.yaml"][
+            "notignored-macos-runs-per-change"
+          ] = { notMeasured: "planted" };
+          return JSON.stringify(list);
+        },
+      },
+      /github-workflows:budgets measures .*notignored-macos-runs-per-change, but .* names no measurement for it/,
+    ],
+    [
+      {
+        [LIST]: (text) => {
+          const list = JSON.parse(text);
+          list.measurements = [list.measurements];
+          return JSON.stringify(list);
+        },
+      },
+      /budget-results\.json measurements must be a mapping — fix that file's shape/,
+    ],
+    [
+      {
+        "pool-maintenance/project.json": replace(
+          '"cache": false,',
+          '"cache": "no",',
+        ),
+      },
+      /pool-maintenance\/project\.json target budgets-release cache must be a boolean/,
+    ],
+    [
+      { [ci]: replace("    needs: gate\n", "    needs: { job: gate }\n") },
+      /ci\.yml job budget-results needs must be a list/,
+    ],
+    [
+      {
         "pool-maintenance/project.json": replace(
           " --save-results ../budget-reports/pool-maintenance.json",
           "",

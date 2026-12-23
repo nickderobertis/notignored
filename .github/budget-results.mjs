@@ -40,6 +40,120 @@ const SKIPPED = new Set([
 ]);
 const BUDGET_TARGETS = new Set(["budgets", "budgets-host", "budgets-release"]);
 
+// Every file this check reads is parsed, then held to the shape it relies on
+// before a field is read; a file of another shape is one problem naming it,
+// never an incidental TypeError.
+class ShapeError extends Error {}
+const isRecord = (value) =>
+  value !== null && typeof value === "object" && !Array.isArray(value);
+function mapping(value, where) {
+  if (value === undefined || value === null) return {};
+  if (!isRecord(value)) throw new ShapeError(`${where} must be a mapping`);
+  return value;
+}
+function sequence(value, where, each = () => {}) {
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value)) throw new ShapeError(`${where} must be a list`);
+  for (const [at, item] of value.entries()) each(item, `${where}[${at}]`);
+  return value;
+}
+function word(value, where) {
+  if (typeof value !== "string" || !value.trim())
+    throw new ShapeError(`${where} must be a non-empty string`);
+  return value;
+}
+const optionalWord = (value, where) =>
+  value === undefined ? undefined : word(value, where);
+const words = (value, where) => sequence(value, where, word);
+
+function loadList(root) {
+  const list = mapping(JSON.parse(read(root, LIST)), LIST);
+  const measurements = mapping(list.measurements, `${LIST} measurements`);
+  for (const [key, entry] of Object.entries(measurements)) {
+    const where = `${LIST} measurement ${key}`;
+    mapping(entry, where);
+    word(entry.report, `${where} report`);
+    word(entry.job, `${where} job`);
+    words(entry.steps, `${where} steps`);
+  }
+  const budgets = mapping(list.budgets, `${LIST} budgets`);
+  for (const [file, entries] of Object.entries(budgets))
+    for (const [id, entry] of Object.entries(
+      mapping(entries, `${LIST} ${file}`),
+    )) {
+      const where = `${LIST} ${file} ${id}`;
+      mapping(entry, where);
+      optionalWord(entry.measurement, `${where} measurement`);
+      optionalWord(entry.notMeasured, `${where} notMeasured`);
+    }
+  return { measurements, budgets };
+}
+
+function loadBudgets(root, file) {
+  const document = mapping(parse(read(root, file)), file);
+  return sequence(document.budgets, `${file} budgets`, (budget, where) => {
+    mapping(budget, where);
+    word(budget.id, `${where} id`);
+    words(budget.labels, `${where} labels`);
+  });
+}
+
+function loadTarget(target, where) {
+  mapping(target, where);
+  if (target.command !== undefined && typeof target.command !== "string")
+    throw new ShapeError(`${where} command must be a string`);
+  const options = mapping(target.options, `${where} options`);
+  if (options.command !== undefined && typeof options.command !== "string")
+    throw new ShapeError(`${where} options.command must be a string`);
+  optionalWord(options.cwd, `${where} options.cwd`);
+  if (target.cache !== undefined && typeof target.cache !== "boolean")
+    throw new ShapeError(`${where} cache must be a boolean`);
+  words(target.outputs, `${where} outputs`);
+  return target;
+}
+
+function loadWorkflow(root, file) {
+  const workflow = mapping(parse(read(root, file)), file);
+  for (const [name, job] of Object.entries(
+    mapping(workflow.jobs, `${file} jobs`),
+  )) {
+    const where = `${file} job ${name}`;
+    mapping(job, where);
+    if (typeof job.needs !== "string") words(job.needs, `${where} needs`);
+    mapping(job.permissions, `${where} permissions`);
+    if (typeof job.concurrency !== "string")
+      mapping(job.concurrency, `${where} concurrency`);
+    sequence(job.steps, `${where} steps`, (step, at) => {
+      mapping(step, at);
+      mapping(step.with, `${at} with`);
+    });
+  }
+  if (typeof workflow.concurrency !== "string")
+    mapping(workflow.concurrency, `${file} concurrency`);
+  return workflow;
+}
+
+// The budgets files a measuring command reads, resolved against the
+// repository root, and the labels it keeps (`--label`, none when unfiltered).
+function measuredSelection(root, command, cwd) {
+  const base = cwd ?? ".";
+  const script = /\S*check-budgets\.mjs/.exec(command)?.[0];
+  const paths = script
+    ? [
+        ...(
+          /paths:\s*\[([^\]]*)\]/.exec(read(root, toPosix(script)))?.[1] ?? ""
+        ).matchAll(/"([^"]+)"/g),
+      ].map((match) => match[1])
+    : command
+        .split(/\s+/)
+        .filter((token) => posix.basename(token) === "budgets.yaml")
+        .map((token) => toPosix(posix.join(base, token)));
+  const labels = [...command.matchAll(/--label(?:=|\s+)(\S+)/g)].map(
+    (match) => match[1],
+  );
+  return { files: paths, labels };
+}
+
 function walk(root, dir = "") {
   return readdirSync(join(root, dir), { withFileTypes: true }).flatMap(
     (entry) => {
@@ -149,11 +263,20 @@ function collectorProblems(where, job, uploads) {
 }
 
 export function budgetResultsProblems(root = ".") {
+  try {
+    return wiringProblems(root);
+  } catch (error) {
+    if (error instanceof ShapeError || error instanceof SyntaxError)
+      return [`${error.message} — fix that file's shape`];
+    throw error;
+  }
+}
+
+function wiringProblems(root) {
   const problems = [];
-  const list = JSON.parse(read(root, LIST));
-  const measurements = list.measurements ?? {};
-  const listed = list.budgets ?? {};
+  const { measurements, budgets: listed } = loadList(root);
   const files = walk(root);
+  const registered = {};
 
   // 1. Every budgets file and budget is listed, and nothing else is.
   const budgetFiles = files.filter(
@@ -166,7 +289,8 @@ export function budgetResultsProblems(root = ".") {
       );
       continue;
     }
-    const ids = (parse(read(root, file))?.budgets ?? []).map((b) => b.id);
+    registered[file] = loadBudgets(root, file);
+    const ids = registered[file].map((budget) => budget.id);
     for (const id of ids)
       if (!listed[file][id])
         problems.push(
@@ -201,14 +325,24 @@ export function budgetResultsProblems(root = ".") {
 
   // 2. Every Nx target that measures budgets is a listed measurement, and saves
   //    its report where the list says, named in its outputs when Nx caches it.
-  const nx = JSON.parse(read(root, "nx.json"));
+  const nx = mapping(JSON.parse(read(root, "nx.json")), "nx.json");
+  const targetDefaults = mapping(nx.targetDefaults, "nx.json targetDefaults");
+  for (const [name, defaults] of Object.entries(targetDefaults))
+    loadTarget(defaults, `nx.json targetDefaults ${name}`);
   const targets = {};
   for (const path of files.filter(
     (p) => posix.basename(p) === "project.json",
   )) {
-    const project = JSON.parse(read(root, path));
-    for (const [name, target] of Object.entries(project.targets ?? {}))
-      targets[`${project.name}:${name}`] = { name, target, path };
+    const project = mapping(JSON.parse(read(root, path)), path);
+    word(project.name, `${path} name`);
+    for (const [name, target] of Object.entries(
+      mapping(project.targets, `${path} targets`),
+    ))
+      targets[`${project.name}:${name}`] = {
+        name,
+        target: loadTarget(target, `${path} target ${name}`),
+        path,
+      };
   }
   for (const [key, { name, target }] of Object.entries(targets)) {
     const command = String(target.command ?? target.options?.command ?? "");
@@ -232,7 +366,7 @@ export function budgetResultsProblems(root = ".") {
     /^\.github\/workflows\/[^/]+\.ya?ml$/.test(p),
   );
   const workflows = Object.fromEntries(
-    workflowFiles.map((p) => [p, parse(read(root, p))]),
+    workflowFiles.map((p) => [p, loadWorkflow(root, p)]),
   );
   for (const [file, workflow] of Object.entries(workflows))
     for (const [name, job] of Object.entries(workflow?.jobs ?? {}))
@@ -263,7 +397,28 @@ export function budgetResultsProblems(root = ".") {
       problems.push(
         ".github/check-budgets.mjs no longer passes --save-results to the SDK's check — its report is never saved",
       );
-    const defaults = nx.targetDefaults?.[name] ?? {};
+    // The list's budgets for this measurement are exactly those its command
+    // selects: in a file it reads, carrying a label it keeps.
+    const selection = measuredSelection(root, command, target.options?.cwd);
+    const selects = (file, budget) =>
+      selection.files.includes(file) &&
+      (!selection.labels.length ||
+        (budget.labels ?? []).some((label) =>
+          selection.labels.includes(label),
+        ));
+    for (const [file, budgets] of Object.entries(registered))
+      for (const budget of budgets) {
+        const named = listed[file]?.[budget.id]?.measurement;
+        if (named === key && !selects(file, budget))
+          problems.push(
+            `${LIST} says ${key} measures ${file}'s ${budget.id}, but its command does not select it — name the measurement that does`,
+          );
+        else if (named !== key && selects(file, budget))
+          problems.push(
+            `${key} measures ${file}'s ${budget.id}, but ${LIST} names ${named ?? "no measurement"} for it — name ${key}`,
+          );
+      }
+    const defaults = targetDefaults[name] ?? {};
     const cached = target.cache ?? defaults.cache ?? false;
     const outputs = target.outputs ?? defaults.outputs ?? [];
     if (cached && !outputs.some((output) => covers(output, entry.report)))

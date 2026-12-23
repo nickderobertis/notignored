@@ -8,6 +8,10 @@
 #
 # Collect-only: it runs no budget command and fails on no budget, so it is not a
 # required check.
+#
+# Proof: the action's own journeys at the pinned release prove what it does with
+# the merged pull request's figures; .github/tests/policy.test.mjs holds this
+# workflow's triggers, concurrency, permissions and inputs.
 name: Budget history
 
 on:
@@ -24,6 +28,7 @@ concurrency:
 jobs:
   budget-results:
     runs-on: ubuntu-latest
+    # llmlint: ignore[least_privilege_grants] the action documents this one permission set for its job on every event, and this repository's budget-history task requires budget-results to hold exactly contents: read, actions: read and pull-requests: write in both workflows; policy.test.mjs holds it.
     permissions:
       contents: read
       actions: read
