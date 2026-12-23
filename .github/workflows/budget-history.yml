@@ -1,0 +1,48 @@
+# Saves the base branch's budget history: on every push to main, the collect-only
+# report of the merged pull request's figures, and `budget-history.json` beside
+# it. Its own workflow, because ci.yml puts every push in one concurrency group,
+# where a third push replaces the waiting second one and its result goes with it.
+# Here each push is its own group, at the workflow and at the job, so no later
+# push cancels or replaces it. It needs no other job: a push's figures are the
+# merged pull request's, whichever workflow saved them.
+#
+# Collect-only: it runs no budget command and fails on no budget, so it is not a
+# required check.
+#
+# Proof: the action's own journeys at the pinned release prove what it does with
+# the merged pull request's figures; .github/tests/policy.test.mjs holds this
+# workflow's triggers, concurrency, permissions and inputs.
+name: Budget history
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: budget-history-${{ github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  budget-results:
+    runs-on: ubuntu-latest
+    # llmlint: ignore[least_privilege_grants] the action documents this one permission set for its job on every event, and this repository's budget-history task requires budget-results to hold exactly contents: read, actions: read and pull-requests: write in both workflows; policy.test.mjs holds it.
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: write
+    concurrency:
+      group: budget-report-${{ github.sha }}
+      cancel-in-progress: false
+    steps:
+      # Full history: onevcs proves each saved base commit's ancestry from it.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: nickderobertis/onebudgetspec-github-action@v0.5.0
+        with:
+          token: ${{ github.token }}
+          collect-only: true
+          saved-results-artifacts: budget-check-results-*

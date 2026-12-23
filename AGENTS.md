@@ -374,7 +374,8 @@ source, the job id `required`, is held by tests/ci_contract.rs; its other copy i
 GitHub's protection setting, which no offline gate can read and which this bullet
 exists to tell the owner to keep in step by hand. -->
 - **Protection requires one context: `required`.** It needs every other
-  `ci.yml` job and passes only when each succeeded or skipped for its own `if:`'s
+  `ci.yml` job but the collect-only `budget-results` (no merge waits on a job that
+  fails on no budget) and passes only when each succeeded or skipped for its own `if:`'s
   reason, so a new job is covered by adding it to `required`'s `needs:` —
   `tests/ci_contract.rs` fails the build until it is. Never require a matrix
   job's contexts: skipped by its `if:`, a matrix emits none of its per-variant

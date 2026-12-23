@@ -38,3 +38,6 @@ llmlint.buildout.yml
 REPO_PLAN.md
 # Local sync bookkeeping for gh-secrets (per-machine; the manifest itself is tracked)
 .gh-secrets-state.json
+# Budget reports `onebudgetspec check --save-results` writes for CI to upload
+# (.github/budget-results.json); figures of one run, never a source.
+/budget-reports/

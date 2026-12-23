@@ -469,15 +469,28 @@ test("actual workflow/call graph routes the complete event and publish workload 
     // The budgets entry point turns the analyzer's verdicts into its exit
     // status: the real registrations over fresh telemetry, the same commands
     // registered over a tighter limit, and a registration it cannot read.
-    const checkBudgets = (cwd) =>
-      spawnSync("node", [resolve(".github/check-budgets.mjs")], {
+    // Each run saves its whole report with --save-results whatever the
+    // verdict, so CI can upload a failed check's figures too.
+    const checkBudgets = (cwd, ...args) =>
+      spawnSync("node", [resolve(".github/check-budgets.mjs"), ...args], {
         cwd,
         encoding: "utf8",
       });
-    const within = checkBudgets(".");
+    const savedVerdicts = (path) =>
+      JSON.parse(readFileSync(path, "utf8")).results.map((result) => [
+        result.id,
+        result.actual,
+        result.verdict,
+      ]);
+    const withinReport = `${h.dir}/reports/within.json`;
+    const within = checkBudgets(".", "--save-results", withinReport);
     assert.equal(within.status, 0, within.stderr);
     assert.match(within.stdout, /notignored-macos-jobs-per-run: within/);
     assert.match(within.stdout, /notignored-macos-runs-per-change: within/);
+    assert.deepEqual(savedVerdicts(withinReport), [
+      ["notignored-macos-jobs-per-run", 1, "within"],
+      ["notignored-macos-runs-per-change", 2, "within"],
+    ]);
     const registrations = parse(readFileSync(".github/budgets.yaml", "utf8"));
     for (const budget of registrations.budgets) {
       budget.command = budget.command.map((part) =>
@@ -490,8 +503,13 @@ test("actual workflow/call graph routes the complete event and publish workload 
     const tighter = `${h.dir}/tighter`;
     mkdirSync(`${tighter}/.github`, { recursive: true });
     writeFileSync(`${tighter}/.github/budgets.yaml`, stringify(registrations));
-    const over = checkBudgets(tighter);
+    const overReport = `${h.dir}/reports/over.json`;
+    const over = checkBudgets(tighter, "--save-results", overReport);
     assert.equal(over.status, 1, over.stderr);
+    assert.deepEqual(savedVerdicts(overReport), [
+      ["notignored-macos-jobs-per-run", 1, "over"],
+      ["notignored-macos-runs-per-change", 2, "over"],
+    ]);
     assert.match(over.stdout, /notignored-macos-jobs-per-run: over \(1\/0\)/);
     assert.match(
       over.stdout,

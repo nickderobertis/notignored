@@ -127,6 +127,16 @@ jobs:
       - name: Release-prep host budgets
         if: steps.tier.outputs.tier == 'full'
         run: just budgets-release
+      # Every budget check above saves its report under budget-reports/, whatever
+      # its verdict; `budget-results` collects them, a failed check's included.
+      # .github/budget-results.json lists which budget each report holds.
+      - name: Upload the saved budget reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: budget-check-results-gate
+          path: budget-reports/
+          if-no-files-found: ignore
       # A committed lockfile that `just bootstrap`/`just check` had to change is
       # a stale generated file; fail rather than let it drift.
       - name: Committed generated files are up to date
@@ -367,6 +377,41 @@ jobs:
             exit 1
           fi
           just lint-llm-diff origin/main
+
+  # Collects the budget reports `gate` saved into the pull request's budget
+  # comment and the run's `budget-results` artifact, whatever `gate` concluded.
+  # Collect-only: it runs no budget command and fails on no budget, so it is not
+  # a required check and `required` does not wait for it. A push to main is
+  # collected by budget-history.yml instead, where no later push cancels it.
+  # Proof: what the action does with an uploaded report (a failed check's, one a
+  # build cache restored, one that never came) is proved by
+  # onebudgetspec-github-action's own journeys at the pinned release; driving it
+  # here would need GitHub's artifact and comment services, which no local test
+  # can own. This repository proves its side: .github/tests/policy.test.mjs holds
+  # the wiring (saves, uploads, collectors), and graph.test.mjs runs
+  # check-budgets.mjs saving a within and an over report.
+  budget-results:
+    needs: gate
+    if: always() && github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: write
+    # One comment writer per pull request: the host has no atomic comment create.
+    concurrency:
+      group: budget-report-${{ github.event.pull_request.number }}
+      cancel-in-progress: false
+    steps:
+      # Full history: onevcs proves each saved base commit's ancestry from it.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: nickderobertis/onebudgetspec-github-action@v0.5.0
+        with:
+          token: ${{ github.token }}
+          collect-only: true
+          saved-results-artifacts: budget-check-results-*
 
   # The one context branch protection requires. A matrix job skipped by its `if:`
   # reports a single `skipped` run under its bare name and never emits its

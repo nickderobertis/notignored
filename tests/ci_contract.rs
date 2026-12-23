@@ -199,6 +199,12 @@ const REQUIRED: &str = "required";
 
 const VERDICT_COMMAND: &str = "bash scripts/ci-required.sh";
 
+/// The jobs `required` deliberately does not wait for. `budget-results` collects
+/// the budget reports `gate` saved, runs no budget command and fails on no
+/// budget, so no merge should wait for it — `.github/tests/policy.test.mjs`
+/// holds its shape. Any other job is covered.
+const NOT_REQUIRED: [&str; 1] = ["budget-results"];
+
 const VERDICT_INPUTS: [(&str, &str); 2] = [
     ("REQUIRED_NEEDS", "${{ toJSON(needs) }}"),
     ("REQUIRED_EVENT", "${{ github.event_name }}"),
@@ -235,9 +241,14 @@ fn verdict_rules(script: &str) -> Vec<(String, String)> {
 fn uncovered_jobs(workflow: &Node) -> Vec<String> {
     let jobs = workflow.get("jobs");
     let covered = needs_of(jobs.get(REQUIRED));
-    jobs.keys()
-        .into_iter()
-        .filter(|job| *job != REQUIRED && !covered.iter().any(|name| name == job))
+    let defined = jobs.keys();
+    let mut problems: Vec<String> = defined
+        .iter()
+        .filter(|job| {
+            **job != REQUIRED
+                && !NOT_REQUIRED.contains(job)
+                && !covered.iter().any(|name| name == *job)
+        })
         .map(|job| {
             format!(
                 "ci.yml defines the `{job}` job, but `{REQUIRED}`'s needs: does not name it, \
@@ -245,7 +256,20 @@ fn uncovered_jobs(workflow: &Node) -> Vec<String> {
                  `{REQUIRED}`'s needs: and a row for it to {VERDICT_SCRIPT}'s rule table"
             )
         })
-        .collect()
+        .collect();
+    for job in NOT_REQUIRED {
+        if !defined.contains(&job) {
+            problems.push(format!(
+                "NOT_REQUIRED names `{job}`, which ci.yml no longer defines — remove it"
+            ));
+        } else if covered.iter().any(|name| name == job) {
+            problems.push(format!(
+                "`{REQUIRED}` needs `{job}`, which NOT_REQUIRED says no merge waits for — \
+                 remove it from `{REQUIRED}`'s needs: or from NOT_REQUIRED"
+            ));
+        }
+    }
+    problems
 }
 
 fn required_shape_problems(workflow: &Node) -> Vec<String> {
@@ -756,6 +780,16 @@ mod the_checks_catch {
     }
 
     #[test]
+    fn required_waiting_for_a_job_no_merge_should_wait_for() {
+        let problems = uncovered_jobs(&ci_with(
+            "      - llmlint\n    runs-on",
+            "      - llmlint\n      - budget-results\n    runs-on",
+        ));
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].contains("NOT_REQUIRED says"), "{problems:?}");
+    }
+
+    #[test]
     fn each_broken_shape() {
         for (from, to, named) in [
             ("  required:\n", "  required:\n    name: Required\n", "overrides its name"),
@@ -764,7 +798,11 @@ mod the_checks_catch {
                 "  required:\n    strategy:\n      matrix:\n        os: [ubuntu-latest]\n",
                 "strategy/matrix",
             ),
-            ("    if: always()\n", "    if: success()\n", "if: success()"),
+            (
+                "  required:\n    if: always()\n",
+                "  required:\n    if: success()\n",
+                "if: success()",
+            ),
             (
                 "    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      # Both",
                 "    runs-on: macos-latest\n    steps:\n      - uses: actions/checkout@v4\n      # Both",

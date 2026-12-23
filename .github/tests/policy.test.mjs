@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import {
+  cpSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -13,6 +14,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { parse } from "yaml";
+import { budgetResultsProblems, LIST } from "../budget-results.mjs";
 import { stepEnv } from "../workflow-graph.mjs";
 
 const policy = resolve(".github/macos-policy.mjs");
@@ -621,5 +623,404 @@ test("a draft PR defers its Mac lane to ready_for_review; a malformed draft flag
     }
   } finally {
     h.close();
+  }
+});
+
+// The budget-results wiring: every budget's report saved, uploaded and collected.
+// Each planted case below edits a copy of the real files and must be named.
+const wiringFiles = [
+  LIST,
+  ".github/budgets.yaml",
+  ".github/project.json",
+  ".github/check-budgets.mjs",
+  ".github/workflows",
+  "pool-maintenance/budgets.yaml",
+  "pool-maintenance/project.json",
+  "nx.json",
+  "justfile",
+];
+function wiringCopy(edits) {
+  const dir = mkdtempSync(
+    join(
+      process.env.ONEPIPELINE_NODE_SCRATCH_DIR ?? tmpdir(),
+      "budget-wiring-",
+    ),
+  );
+  for (const path of wiringFiles)
+    cpSync(path, join(dir, path), { recursive: true });
+  for (const [path, edit] of Object.entries(edits)) {
+    const file = join(dir, path);
+    let text = "";
+    try {
+      text = readFileSync(file, "utf8");
+    } catch {
+      mkdirSync(join(file, ".."), { recursive: true });
+    }
+    const next = edit(text);
+    assert.notEqual(next, text, `the planted edit to ${path} changed nothing`);
+    writeFileSync(file, next);
+  }
+  return dir;
+}
+function plantedProblems(edits) {
+  const dir = wiringCopy(edits);
+  try {
+    return budgetResultsProblems(dir);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+const replace = (from, to) => (text) => {
+  assert.ok(text.includes(from), `missing ${JSON.stringify(from)}`);
+  return text.replace(from, to);
+};
+const ci = ".github/workflows/ci.yml";
+const historyWorkflow = ".github/workflows/budget-history.yml";
+// biome-ignore lint/suspicious/noTemplateCurlyInString: a GitHub Actions expression, edited literally in workflow text; it is not a JavaScript template.
+const pushedCommit = "${{ github.sha }}";
+
+test("every budget's report is saved, uploaded and collected", () => {
+  assert.deepEqual(budgetResultsProblems("."), []);
+  assert.deepEqual(plantedProblems({ [LIST]: (text) => `${text} ` }), []);
+});
+
+test("a planted break in the budget-results wiring is named", () => {
+  const upload = / {6}- name: Upload the saved budget reports\n(?: {8}.*\n)+/;
+  for (const [edits, named] of [
+    [
+      { "extra/budgets.yaml": () => "schema_version: 1\nbudgets: []\n" },
+      /extra\/budgets\.yaml is a budgets file .* does not list/,
+    ],
+    [
+      {
+        "pool-maintenance/budgets.yaml": (text) =>
+          `${text}  - id: planted-seconds\n    measure: reported\n    command: ["true"]\n    unit: seconds\n    direction: max\n    threshold: 1\n`,
+      },
+      /holds planted-seconds, which .* does not list/,
+    ],
+    [
+      {
+        [LIST]: replace(
+          '"notignored-macos-jobs-per-run": {\n        "measurement": "github-workflows:budgets"',
+          '"notignored-macos-jobs-per-run": {\n        "measurement": "pool-maintenance:budgets-release"',
+        ),
+      },
+      /says pool-maintenance:budgets-release measures \.github\/budgets\.yaml's notignored-macos-jobs-per-run, but its command does not select it/,
+    ],
+    [
+      {
+        "pool-maintenance/budgets.yaml": replace(
+          "labels: [host]",
+          "labels: [elsewhere]",
+        ),
+      },
+      /pool-maintenance:budgets-release measures .* but its command does not select it/,
+    ],
+    [
+      {
+        [LIST]: (text) => {
+          const list = JSON.parse(text);
+          list.budgets[".github/budgets.yaml"][
+            "notignored-macos-runs-per-change"
+          ] = { notMeasured: "planted" };
+          return JSON.stringify(list);
+        },
+      },
+      /github-workflows:budgets measures .*notignored-macos-runs-per-change, but .* names no measurement for it/,
+    ],
+    [
+      {
+        [LIST]: (text) => {
+          const list = JSON.parse(text);
+          list.measurements = [list.measurements];
+          return JSON.stringify(list);
+        },
+      },
+      /budget-results\.json measurements must be a mapping — fix that file's shape/,
+    ],
+    [
+      {
+        "pool-maintenance/project.json": replace(
+          '"cache": false,',
+          '"cache": "no",',
+        ),
+      },
+      /pool-maintenance\/project\.json target budgets-release cache must be a boolean/,
+    ],
+    [
+      {
+        [ci]: replace(
+          "  pull_request:\n    types: [opened, synchronize, reopened, ready_for_review]\n",
+          "  pull_request: true\n",
+        ),
+      },
+      /ci\.yml on\.pull_request must be a mapping/,
+    ],
+    [
+      { [historyWorkflow]: (text) => `${text}\n  broken: [\n` },
+      /fix that file's shape/,
+    ],
+    [
+      {
+        [LIST]: (text) => {
+          const list = JSON.parse(text);
+          list.measurements["pool-maintenance:budgets-release"].steps = [];
+          return JSON.stringify(list);
+        },
+      },
+      /pool-maintenance:budgets-release steps must name at least one job step/,
+    ],
+    [
+      {
+        [historyWorkflow]: replace(
+          `group: budget-report-${pushedCommit}`,
+          "group: [budget-report]",
+        ),
+      },
+      /budget-history\.yml job budget-results concurrency group must be a non-empty string/,
+    ],
+    [
+      {
+        [historyWorkflow]: replace(
+          "      - uses: nickderobertis/onebudgetspec-github-action@v0.5.0",
+          "      - uses: [nickderobertis/onebudgetspec-github-action@v0.5.0]",
+        ),
+      },
+      /budget-history\.yml job budget-results steps\[1\] uses must be a non-empty string/,
+    ],
+    [
+      {
+        [LIST]: (text) => {
+          const list = JSON.parse(text);
+          list.budgets["pool-maintenance/budgets.yaml"] = null;
+          return JSON.stringify(list);
+        },
+      },
+      /budget-results\.json pool-maintenance\/budgets\.yaml must be a mapping/,
+    ],
+    [
+      {
+        [historyWorkflow]: replace(
+          "    branches: [main]",
+          "    branches: main",
+        ),
+      },
+      /budget-history\.yml on\.push\.branches must be a list/,
+    ],
+    [
+      {
+        [LIST]: (text) => {
+          const list = JSON.parse(text);
+          list.measurements["github-workflows:budgets"] = null;
+          return JSON.stringify(list);
+        },
+      },
+      /measurement github-workflows:budgets must be a mapping/,
+    ],
+    [
+      { [ci]: replace("    needs: gate\n", "    needs: { job: gate }\n") },
+      /ci\.yml job budget-results needs must be a list/,
+    ],
+    [
+      {
+        "pool-maintenance/project.json": replace(
+          " --save-results ../budget-reports/pool-maintenance.json",
+          "",
+        ),
+      },
+      /pool-maintenance:budgets-release's command .* does not save its report/,
+    ],
+    [
+      {
+        ".github/project.json": replace(
+          " --save-results budget-reports/github-workflows.json",
+          "",
+        ),
+      },
+      /github-workflows:budgets's command .* does not save its report/,
+    ],
+    [
+      {
+        ".github/check-budgets.mjs": replace(
+          'saveResults: values["save-results"],',
+          "",
+        ),
+      },
+      /check-budgets\.mjs no longer passes --save-results/,
+    ],
+    [
+      {
+        justfile: replace(
+          "check budgets.yaml --save-results budget-reports/root.json",
+          "check budgets.yaml",
+        ),
+      },
+      /justfile runs .* without --save-results/,
+    ],
+    [
+      {
+        "pool-maintenance/project.json": (text) => {
+          const project = JSON.parse(text);
+          project.targets["budgets-release"].cache = true;
+          delete project.targets["budgets-release"].outputs;
+          return JSON.stringify(project);
+        },
+      },
+      /Nx caches pool-maintenance:budgets-release, but its outputs do not name/,
+    ],
+    [
+      {
+        ".github/project.json": (text) => {
+          const project = JSON.parse(text);
+          delete project.targets.budgets.cache;
+          delete project.targets.budgets.outputs;
+          return JSON.stringify(project);
+        },
+      },
+      /Nx caches github-workflows:budgets, but its outputs do not name/,
+    ],
+    [
+      { [ci]: (text) => text.replace(upload, "") },
+      /gate job never uploads .* as budget-check-results-gate/,
+    ],
+    [
+      {
+        [ci]: replace(
+          "        if: always()\n        uses: actions/upload-artifact",
+          "        uses: actions/upload-artifact",
+        ),
+      },
+      /upload of budget-check-results-gate is skipped after a failure/,
+    ],
+    [
+      {
+        [ci]: replace(
+          "        run: just budgets-release\n",
+          "        run: echo skipped\n",
+        ),
+      },
+      /no step running `just budgets-release`/,
+    ],
+    [
+      {
+        ".github/project.json": (text) => {
+          const project = JSON.parse(text);
+          project.targets["budgets-host"] = {
+            command: "onebudgetspec check .github/budgets.yaml",
+          };
+          return JSON.stringify(project);
+        },
+      },
+      /github-workflows:budgets-host measures budgets, but .* lists no measurement/,
+    ],
+    [
+      {
+        [ci]: replace(
+          "    needs: gate\n    if: always() &&",
+          "    if: always() &&",
+        ),
+      },
+      /budget-results job does not need gate/,
+    ],
+    [
+      {
+        [ci]: replace(
+          "    if: always() && github.event_name == 'pull_request'\n    runs-on: ubuntu-latest\n    permissions:",
+          "    if: github.event_name == 'pull_request'\n    runs-on: ubuntu-latest\n    permissions:",
+        ),
+      },
+      /must run on every pull request whatever its predecessors did/,
+    ],
+    [
+      {
+        [historyWorkflow]: replace(
+          "      pull-requests: write\n",
+          "      pull-requests: write\n      contents-extra: write\n",
+        ),
+      },
+      /budget-history\.yml's budget-results job must hold exactly/,
+    ],
+    [
+      { [ci]: replace("          collect-only: true\n", "") },
+      /ci\.yml's budget-results job must set collect-only: true/,
+    ],
+    [
+      {
+        [historyWorkflow]: replace(
+          "saved-results-artifacts: budget-check-results-*",
+          "saved-results-artifacts: budget-check-results-test",
+        ),
+      },
+      /does not read the upload budget-check-results-gate/,
+    ],
+    [
+      {
+        [historyWorkflow]: replace(
+          `budget-history-${pushedCommit}`,
+          "budget-history",
+        ),
+      },
+      /budget-history\.yml's workflow concurrency must be one group per pushed commit/,
+    ],
+    [
+      {
+        [historyWorkflow]: replace(
+          `budget-report-${pushedCommit}`,
+          "budget-report",
+        ),
+      },
+      /budget-history\.yml's job concurrency must be one group per pushed commit/,
+    ],
+    [
+      {
+        [historyWorkflow]: replace(
+          "      cancel-in-progress: false\n    steps:",
+          "      cancel-in-progress: true\n    steps:",
+        ),
+      },
+      /job concurrency must be one group per pushed commit/,
+    ],
+    [
+      {
+        [historyWorkflow]: replace(
+          "    branches: [main]",
+          "    branches: [main, develop]",
+        ),
+      },
+      /must run on push to main alone/,
+    ],
+    [
+      {
+        [historyWorkflow]: replace(
+          "    runs-on: ubuntu-latest\n",
+          "    needs: other\n    runs-on: ubuntu-latest\n",
+        ),
+      },
+      /needs other jobs/,
+    ],
+    [
+      {
+        [ci]: replace(
+          "      - llmlint\n    runs-on",
+          "      - llmlint\n      - budget-results\n    runs-on",
+        ),
+      },
+      /ci\.yml's required job waits for budget-results, the check main requires/,
+    ],
+    [
+      {
+        [ci]: replace(
+          "          saved-results-artifacts: budget-check-results-*\n",
+          "          saved-results-artifacts: budget-check-results-*\n      - run: just budgets\n",
+        ),
+      },
+      /ci\.yml's budget-results job runs a command of its own/,
+    ],
+  ]) {
+    const problems = plantedProblems(edits);
+    assert.ok(
+      problems.some((problem) => named.test(problem)),
+      `${named} went unreported: ${JSON.stringify(problems)}`,
+    );
   }
 });
