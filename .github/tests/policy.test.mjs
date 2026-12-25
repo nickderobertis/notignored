@@ -782,8 +782,8 @@ test("a planted break in the budget-results wiring is named", () => {
     [
       {
         [historyWorkflow]: replace(
-          "      - uses: nickderobertis/onebudgetspec-github-action@v0.5.0",
-          "      - uses: [nickderobertis/onebudgetspec-github-action@v0.5.0]",
+          "      - uses: nickderobertis/onebudgetspec-github-action@v1",
+          "      - uses: [nickderobertis/onebudgetspec-github-action@v1]",
         ),
       },
       /budget-history\.yml job budget-results steps\[1\] uses must be a non-empty string/,
